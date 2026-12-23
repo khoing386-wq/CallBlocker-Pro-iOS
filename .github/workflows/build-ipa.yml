@@ -14,17 +14,18 @@ concurrency:
 
 jobs:
   build-ipa:
-    # The project uses XcodeGen and targets iOS 16+.
     runs-on: macos-15
+    timeout-minutes: 35
 
     steps:
       - name: Checkout source
         uses: actions/checkout@v4
 
-      - name: Select Xcode
+      - name: Select Xcode and show environment
         run: |
           sudo xcode-select -s /Applications/Xcode.app
           xcodebuild -version
+          xcrun simctl list runtimes
 
       - name: Install XcodeGen
         run: brew install xcodegen
@@ -32,7 +33,8 @@ jobs:
       - name: Generate Xcode project
         run: xcodegen generate
 
-      - name: Run unit tests on an available iPhone simulator
+      - name: Select and boot iPhone simulator
+        id: simulator
         shell: bash
         run: |
           set -euo pipefail
@@ -40,36 +42,47 @@ jobs:
           import json
           import subprocess
 
-          devices = json.loads(
-              subprocess.check_output([
-                  "xcrun", "simctl", "list", "devices", "available", "-j"
-              ])
-          )["devices"]
+          payload = subprocess.check_output(
+              ["xcrun", "simctl", "list", "devices", "available", "-j"]
+          )
+          devices = json.loads(payload)["devices"]
           candidates = [
               device
               for runtime_devices in devices.values()
               for device in runtime_devices
-              if device.get("isAvailable") and device.get("name", "").startswith("iPhone")
+              if device.get("isAvailable")
+              and device.get("name", "").startswith("iPhone")
+              and device.get("udid")
           ]
           candidates.sort(key=lambda device: device["name"])
-          print(candidates[0]["udid"] if candidates else "")
+          if not candidates:
+              raise SystemExit("No available iPhone simulator found")
+          print(candidates[0]["udid"])
           PY
           )"
 
-          if [[ -z "${SIMULATOR_ID}" ]]; then
-            echo "No available iPhone simulator was found."
-            exit 1
-          fi
+          echo "Using simulator ${SIMULATOR_ID}"
+          xcrun simctl boot "${SIMULATOR_ID}" 2>/dev/null || true
+          xcrun simctl bootstatus "${SIMULATOR_ID}" -b
+          echo "udid=${SIMULATOR_ID}" >> "${GITHUB_OUTPUT}"
 
-          echo "Testing on simulator ${SIMULATOR_ID}"
+      - name: Run unit tests
+        timeout-minutes: 15
+        shell: bash
+        run: |
+          set -euo pipefail
           xcodebuild test \
             -project CallBlocker.xcodeproj \
             -scheme CallBlocker \
-            -destination "id=${SIMULATOR_ID}" \
+            -destination "id=${{ steps.simulator.outputs.udid }}" \
             -derivedDataPath build/TestDerivedData \
-            CODE_SIGNING_ALLOWED=NO
+            -resultBundlePath build/CallBlockerTests.xcresult \
+            -parallel-testing-enabled NO \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO
 
       - name: Build unsigned Release app
+        timeout-minutes: 15
         run: |
           set -euo pipefail
           xcodebuild build \
@@ -92,12 +105,24 @@ jobs:
 
           mkdir -p build/Payload
           cp -R "${APP_PATH}" build/Payload/
-          /usr/bin/ditto -c -k --sequesterRsrc --keepParent build/Payload build/CallBlocker-unsigned.ipa
-          ls -lh build/CallBlocker-unsigned.ipa
+          /usr/bin/ditto -c -k --sequesterRsrc --keepParent \
+            build/Payload build/CallBlocker-IPA-unsigned.ipa
+          ls -lh build/CallBlocker-IPA-unsigned.ipa
 
-      - name: Upload unsigned IPA artifact
+      - name: Upload IPA artifact
         uses: actions/upload-artifact@v4
         with:
           name: CallBlocker-IPA-unsigned
-          path: build/CallBlocker-unsigned.ipa
+          path: build/CallBlocker-IPA-unsigned.ipa
           if-no-files-found: error
+
+      - name: Upload diagnostics on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: CallBlocker-build-diagnostics
+          path: |
+            build/**/*.xcresult
+            build/**/*.log
+            build/**/*.txt
+          if-no-files-found: ignore
