@@ -1,0 +1,79 @@
+name: Build CallBlocker IPA
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  build-ipa:
+    runs-on: macos-15
+
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Run Unit Tests (iOS Simulator)
+        run: |
+          SIM_ID=$(xcrun simctl list devices available iPhone -j | python3 -c "import sys, json; devs = [d for r in json.load(sys.stdin)['devices'].values() for d in r if d.get('isAvailable') and 'iPhone' in d.get('name', '')]; print(devs[0]['udid'] if devs else '')")
+          if [ -n "$SIM_ID" ]; then
+            echo "Running tests on simulator: $SIM_ID"
+            xcodebuild test \
+              -project CallBlocker.xcodeproj \
+              -scheme CallBlocker \
+              -destination "id=$SIM_ID" \
+              -derivedDataPath build/TestDerivedData \
+              CODE_SIGNING_ALLOWED=NO
+          else
+            echo "No iPhone simulator found; skipping simulator tests."
+          fi
+
+      - name: Build unsigned Release .app (Optimized -Osize)
+        run: |
+          xcodebuild \
+            -project CallBlocker.xcodeproj \
+            -scheme CallBlocker \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build/DerivedData \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            AD_HOC_CODE_SIGNING_ALLOWED=NO \
+            build
+
+      - name: Ad-hoc sign embedded extensions & package IPA
+        run: |
+          mkdir -p build/Payload
+          cp -r build/DerivedData/Build/Products/Release-iphoneos/CallBlocker.app build/Payload/
+
+          test -d build/Payload/CallBlocker.app/PlugIns/CallBlockerExtension.appex
+          test -d build/Payload/CallBlocker.app/PlugIns/CallBlockerSMSFilter.appex
+
+          codesign --force --sign - \
+            --entitlements Extension/CallBlockerExtension.entitlements \
+            build/Payload/CallBlocker.app/PlugIns/CallBlockerExtension.appex
+
+          codesign --force --sign - \
+            --entitlements SMSFilterExtension/CallBlockerSMSFilter.entitlements \
+            build/Payload/CallBlocker.app/PlugIns/CallBlockerSMSFilter.appex
+
+          codesign --force --sign - \
+            --entitlements App/CallBlocker.entitlements \
+            build/Payload/CallBlocker.app
+
+          cd build
+          zip -r -9 CallBlocker.ipa Payload
+          ls -lh CallBlocker.ipa
+
+      - name: Upload CallBlocker.ipa
+        uses: actions/upload-artifact@v4
+        with:
+          name: CallBlocker-IPA
+          path: build/CallBlocker.ipa

@@ -1,0 +1,113 @@
+name: CallBlocker
+options:
+  bundleIdPrefix: com.callblocker
+  deploymentTarget:
+    iOS: "16.0"
+
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    MARKETING_VERSION: "3.0"
+    CURRENT_PROJECT_VERSION: "1"
+    TARGETED_DEVICE_FAMILY: "1"
+  configs:
+    Debug:
+      ENABLE_TESTABILITY: YES
+    Release:
+      SWIFT_OPTIMIZATION_LEVEL: -Osize
+      SWIFT_COMPILATION_MODE: wholemodule
+      DEAD_CODE_STRIPPING: YES
+      STRIP_INSTALLED_PRODUCT: YES
+      DEBUG_INFORMATION_FORMAT: dwarf
+
+targets:
+  CallBlocker:
+    type: application
+    platform: iOS
+    sources:
+      - App
+      - Shared
+    entitlements:
+      path: App/CallBlocker.entitlements
+      properties:
+        com.apple.security.application-groups:
+          - group.com.callblocker.app
+    info:
+      path: App/Info.plist
+      properties:
+        CFBundleDisplayName: Chặn Cuộc Gọi
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+        AppGroupID: group.com.callblocker.app
+        NSContactsUsageDescription: Cho phép đọc danh bạ cục bộ để tự động bảo vệ người thân khỏi bị chặn nhầm. Dữ liệu không bao giờ rời khỏi iPhone.
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.callblocker.app
+    dependencies:
+      - target: CallBlockerExtension
+        embed: true
+      - target: CallBlockerSMSFilter
+        embed: true
+    scheme:
+      testTargets:
+        - CallBlockerTests
+
+  CallBlockerExtension:
+    type: app-extension
+    platform: iOS
+    sources:
+      - Extension
+      - Shared
+    entitlements:
+      path: Extension/CallBlockerExtension.entitlements
+      properties:
+        com.apple.security.application-groups:
+          - group.com.callblocker.app
+    info:
+      path: Extension/Info.plist
+      properties:
+        CFBundleDisplayName: Chặn Cuộc Gọi
+        AppGroupID: group.com.callblocker.app
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.callkit.call-directory
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).CallDirectoryHandler
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.callblocker.app.CallBlockerExtension
+        SKIP_INSTALL: YES
+
+  CallBlockerSMSFilter:
+    type: app-extension
+    platform: iOS
+    sources:
+      - SMSFilterExtension
+      - Shared
+    entitlements:
+      path: SMSFilterExtension/CallBlockerSMSFilter.entitlements
+      properties:
+        com.apple.security.application-groups:
+          - group.com.callblocker.app
+    info:
+      path: SMSFilterExtension/Info.plist
+      properties:
+        CFBundleDisplayName: Lọc SMS Rác
+        AppGroupID: group.com.callblocker.app
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.identitylookup.message-filter
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).MessageFilterExtension
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.callblocker.app.CallBlockerSMSFilter
+        SKIP_INSTALL: YES
+
+  CallBlockerTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - Tests
+    dependencies:
+      - target: CallBlocker
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.callblocker.app.Tests
