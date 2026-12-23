@@ -37,7 +37,7 @@ extension MessageFilterExtension: ILMessageFilterQueryHandling {
             response.subAction = .transactionalCarrier
         case .transactionGovernment:
             response.action = .transaction
-            response.subAction = .transactionalGovernment
+            response.subAction = .transactionalPublicServices
         case .transactionOther:
             response.action = .transaction
             response.subAction = .transactionalOthers
@@ -67,7 +67,7 @@ extension MessageFilterExtension: ILMessageFilterCapabilitiesQueryHandling {
             .transactionalFinance,
             .transactionalOrders,
             .transactionalCarrier,
-            .transactionalGovernment,
+            .transactionalPublicServices,
             .transactionalOthers
         ]
         response.promotionalSubActions = [
