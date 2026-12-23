@@ -65,9 +65,12 @@ final class CallBlockerTests: XCTestCase {
         var decoded: [(PhoneNumberID, String)] = []
         let count = try BinaryCallKitCodec.streamIdentificationFile(at: fileURL) { decoded.append(($0, $1)) }
         XCTAssertEqual(count, 2)
-        XCTAssertEqual(decoded[0].0, 841900545413)
-        XCTAssertEqual(decoded[0].1, "✓ Vietcombank CSKH")
-        XCTAssertEqual(decoded[1].1, "⚠ Lừa đảo: Giả danh công an")
+        guard decoded.count == 2 else { return XCTFail("Expected 2 decoded entries, got \(decoded.count)") }
+        // Output luôn tăng dần: 84248881111 (11 chữ số) < 841900545413 (12 chữ số)
+        XCTAssertEqual(decoded[0].0, 84248881111)
+        XCTAssertEqual(decoded[0].1, "⚠ Lừa đảo: Giả danh công an")
+        XCTAssertEqual(decoded[1].0, 841900545413)
+        XCTAssertEqual(decoded[1].1, "✓ Vietcombank CSKH")
     }
 
     // MARK: - 059, 028, 11-Digit Intervals & Chunked Streaming

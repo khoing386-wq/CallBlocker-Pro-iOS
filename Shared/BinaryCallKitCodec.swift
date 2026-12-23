@@ -50,8 +50,12 @@ public enum BinaryCallKitCodec {
         // Lọc trước để count khớp chính xác số bản ghi thực sự ghi ra
         var validEntries: [(PhoneNumberID, Data)] = []
         validEntries.reserveCapacity(entries.count)
+        // CallKit yêu cầu thứ tự tăng dần nghiêm ngặt: sắp xếp ổn định để không đánh rơi nhãn khi đầu vào lộn xộn.
+        let sortedEntries = entries.enumerated()
+            .sorted { $0.element.0 != $1.element.0 ? $0.element.0 < $1.element.0 : $0.offset < $1.offset }
+            .map { $0.element }
         var previous: PhoneNumberID = -1
-        for (number, label) in entries {
+        for (number, label) in sortedEntries {
             guard number > previous else { continue }
             let clean = label.trimmingCharacters(in: .whitespacesAndNewlines)
             let finalLabel = clean.isEmpty ? "Cảnh báo số rác" : String(clean.prefix(120))

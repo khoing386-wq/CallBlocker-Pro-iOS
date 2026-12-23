@@ -243,13 +243,16 @@ public enum PhoneRiskAnalyzer {
                 score = 72
                 reasons.append("Có nhãn Cảnh báo: \(rule.label.isEmpty ? rule.category.title : rule.label)")
             }
-        } else {
+        }
+
+        // Số chưa có luật hoặc chỉ có nhãn cảnh báo: vẫn kiểm tra các khiên chặn tự động để phản ánh đúng thực tế.
+        if matched == nil || matched?.action == .identify {
             // Kiểm tra khớp các khiên đầu số tự động (059 / 028 / 11 số / Wildcard)
             let s = String(normalized)
             let localVN = s.hasPrefix("84") ? ("0" + s.dropFirst(2)) : s
 
             if packs.blockPrefix059 && SharedContainer.prefix059Range().contains(where: { $0.contains(normalized) }) {
-                score = 92
+                score = max(score, 92)
                 reasons.append("Tự động chặn bởi Khiên đầu số 059 (10 số)")
             }
             if (packs.blockAll028Full && SharedContainer.prefix028FullRanges().contains(where: { $0.contains(normalized) }))
