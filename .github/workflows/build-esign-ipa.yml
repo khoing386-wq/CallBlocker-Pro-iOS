@@ -1,0 +1,73 @@
+name: Build ESign-ready IPA
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: esign-ipa-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: macos-15-intel
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Verify App Group configuration
+        shell: bash
+        run: |
+          set -euo pipefail
+          for file in \
+            App/CallBlocker.entitlements \
+            Extension/CallBlockerExtension.entitlements \
+            SMSFilterExtension/CallBlockerSMSFilter.entitlements \
+            Signing/ESign-AppGroup.entitlements; do
+            test -f "$file"
+            grep -q 'group.com.callblocker.app' "$file"
+          done
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Build Release app bundle
+        run: |
+          set -euo pipefail
+          xcodebuild build \
+            -project CallBlocker.xcodeproj \
+            -scheme CallBlocker \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build/DerivedData \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY=""
+
+      - name: Package ESign-ready IPA
+        run: |
+          set -euo pipefail
+          APP_PATH="build/DerivedData/Build/Products/Release-iphoneos/CallBlocker.app"
+          test -d "$APP_PATH"
+          test -d "$APP_PATH/PlugIns/CallBlockerExtension.appex"
+          test -d "$APP_PATH/PlugIns/CallBlockerSMSFilter.appex"
+          mkdir -p build/Payload
+          cp -R "$APP_PATH" build/Payload/
+          /usr/bin/ditto -c -k --sequesterRsrc --keepParent build/Payload build/CallBlocker-ESign-ready.ipa
+
+      - name: Upload IPA and entitlements
+        uses: actions/upload-artifact@v4
+        with:
+          name: CallBlocker-ESign-ready
+          path: |
+            build/CallBlocker-ESign-ready.ipa
+            Signing/ESign-AppGroup.entitlements
+          if-no-files-found: error
