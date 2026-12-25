@@ -58,10 +58,11 @@ jobs:
           APP_PATH="build/DerivedData/Build/Products/Release-iphoneos/CallBlocker.app"
           test -d "$APP_PATH"
           test -d "$APP_PATH/PlugIns/CallBlockerExtension.appex"
-          test -d "$APP_PATH/PlugIns/CallBlockerSMSFilter.appex"
+          rm -rf build/Payload
           mkdir -p build/Payload
           cp -R "$APP_PATH" build/Payload/
           /usr/bin/ditto -c -k --sequesterRsrc --keepParent build/Payload build/CallBlocker-ESign-ready.ipa
+          ls -lh build/CallBlocker-ESign-ready.ipa
 
       - name: Upload IPA and entitlements
         uses: actions/upload-artifact@v4

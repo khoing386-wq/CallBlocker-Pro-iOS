@@ -215,4 +215,55 @@ final class CallBlockerTests: XCTestCase {
         let num028 = PhoneRiskAnalyzer.analyze(rawInput: "02888860888", rulesMap: [:], packs: packs)
         XCTAssertGreaterThanOrEqual(num028?.riskScore ?? 0, 88)
     }
+
+    // MARK: - Signer-Agnostic App Group & Standalone Lite Plan
+
+    func testExtractAppGroupsFromMobileProvisionData() {
+        let fakeCMSPrefix = Data([0x30, 0x82, 0x01, 0x02, 0x00, 0xFF])
+        let plistXML = """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+        <plist version="1.0">
+        <dict>
+            <key>ApplicationIdentifierPrefix</key>
+            <array>
+                <string>ABCDE12345</string>
+            </array>
+            <key>Entitlements</key>
+            <dict>
+                <key>com.apple.security.application-groups</key>
+                <array>
+                    <string>group.com.callblocker.app.ABCDE12345</string>
+                </array>
+            </dict>
+        </dict>
+        </plist>
+        """
+        var combined = fakeCMSPrefix
+        combined.append(Data(plistXML.utf8))
+        combined.append(Data([0xDE, 0xAD, 0xBE, 0xEF]))
+
+        let extracted = SharedContainer.extractAppGroups(fromMobileProvisionData: combined)
+        XCTAssertEqual(extracted.groups, ["group.com.callblocker.app.ABCDE12345"])
+        XCTAssertEqual(extracted.teamPrefixes, ["ABCDE12345"])
+    }
+
+    func testStandaloneDefaultPlanProtectsMoMoAndBlocks059And028() {
+        var plan = IntervalEngine.buildStandaloneDefaultPlan()
+        XCTAssertEqual(plan.chunkSize, 200_000)
+        XCTAssertGreaterThan(plan.totalBlockingCount, 11_000_000)
+        // Bảo vệ tổng đài MoMo 02899995555, chặn đầu 059 và 028 spam
+        XCTAssertFalse(SharedContainer.isNumber(842899995555, inSortedRanges: plan.ranges))
+        XCTAssertTrue(SharedContainer.isNumber(84598123456, inSortedRanges: plan.ranges))
+        XCTAssertTrue(SharedContainer.isNumber(842888860888, inSortedRanges: plan.ranges))
+
+        var last: PhoneNumberID = -1
+        let emitted = IntervalEngine.consumeNextChunk(plan: &plan, maxEntries: 5_000) { num in
+            XCTAssertGreaterThan(num, last)
+            last = num
+        }
+        XCTAssertEqual(emitted, 5_000)
+        XCTAssertEqual(plan.loadedBlockingCount, 5_000)
+        XCTAssertFalse(plan.isComplete)
+    }
 }

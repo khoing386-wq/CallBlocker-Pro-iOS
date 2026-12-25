@@ -323,6 +323,25 @@ final class AppViewModel: ObservableObject {
         chunkSyncTask?.cancel()
         isSyncing = true
 
+        // Chế độ Standalone Lite (ESign không có App Group):
+        // Extension tự dùng gói 059 + 028 Spam + 11 số VoIP (~11,4 triệu số, chunk 200K).
+        if !SharedContainer.isAppGroupAvailable {
+            var localPlan = SharedContainer.loadSyncPlan()
+            let expected = IntervalEngine.buildStandaloneDefaultPlan()
+            if localPlan.totalBlockingCount != expected.totalBlockingCount || localPlan.chunkSize != expected.chunkSize {
+                localPlan = expected
+                SharedContainer.saveSyncPlan(localPlan)
+            }
+            syncPlan = localPlan
+            if diagnostics.identifiedCount == 0 {
+                diagnostics.identifiedCount = SharedContainer.verifiedVietnamHotlines().count
+                    + SharedContainer.vietnamSpamPackRules().filter { $0.action == .identify }.count
+                SharedContainer.saveSyncDiagnostics(diagnostics)
+            }
+            await runChunkedSyncLoop(silentIfDisabled: silentIfDisabled)
+            return
+        }
+
         do {
             let stats = try await RuleRepository.shared.compileCallKitBinaries(
                 userRules: rules,
@@ -346,7 +365,12 @@ final class AppViewModel: ObservableObject {
     }
 
     func resumeChunkedSync() {
-        guard !isSyncing, hasPendingChunks else { return }
+        guard !isSyncing else { return }
+        if !SharedContainer.isAppGroupAvailable && syncPlan.totalBlockingCount == 0 {
+            syncPlan = IntervalEngine.buildStandaloneDefaultPlan()
+            SharedContainer.saveSyncPlan(syncPlan)
+        }
+        guard hasPendingChunks else { return }
         chunkSyncTask?.cancel()
         chunkSyncTask = Task {
             isSyncing = true
@@ -369,19 +393,57 @@ final class AppViewModel: ObservableObject {
             UIApplication.shared.isIdleTimerDisabled = false
         }
 
+        let standaloneMode = !SharedContainer.isAppGroupAvailable
         var safetyIterations = 0
-        let maxIterations = 1200 // Tối đa 120 triệu số (1200 chunks x 100K)
+        let maxIterations = 1200 // Tối đa 120 triệu số
 
         while !Task.isCancelled && safetyIterations < maxIterations {
             safetyIterations += 1
+            let previousLoaded = syncPlan.loadedBlockingCount
+            let previousNeedsReset = syncPlan.needsReset
+            let chunkStart = Date()
+
             do {
                 try await reloadCallDirectoryExtension()
-                syncPlan = SharedContainer.loadSyncPlan()
-                diagnostics = SharedContainer.loadSyncDiagnostics()
+                let elapsedMs = max(1, Int(Date().timeIntervalSince(chunkStart) * 1000))
                 extensionStatus = .enabled
+
+                if standaloneMode {
+                    // Mỗi lần reloadExtension thành công tương ứng 1 chunk 200.000 số đã nạp vào iOS CallKit
+                    var updated = syncPlan
+                    if updated.totalBlockingCount == 0 {
+                        updated = IntervalEngine.buildStandaloneDefaultPlan()
+                    }
+                    updated.loadedBlockingCount = min(updated.totalBlockingCount, updated.loadedBlockingCount + updated.chunkSize)
+                    updated.isComplete = updated.loadedBlockingCount >= updated.totalBlockingCount
+                    SharedContainer.saveSyncPlan(updated)
+                    syncPlan = updated
+
+                    var diag = diagnostics
+                    diag.lastSyncDate = Date()
+                    diag.blockedCount = Int(updated.loadedBlockingCount)
+                    if diag.identifiedCount == 0 {
+                        diag.identifiedCount = SharedContainer.verifiedVietnamHotlines().count
+                            + SharedContainer.vietnamSpamPackRules().filter { $0.action == .identify }.count
+                    }
+                    diag.durationMs = elapsedMs
+                    diag.lastError = nil
+                    SharedContainer.saveSyncDiagnostics(diag)
+                    diagnostics = diag
+                } else {
+                    syncPlan = SharedContainer.loadSyncPlan()
+                    diagnostics = SharedContainer.loadSyncDiagnostics()
+                }
 
                 if syncPlan.isComplete {
                     statusBannerText = "Hoàn tất đồng bộ \(syncPlan.totalBlockingCount.formatted()) số chặn · \(diagnostics.identifiedCount.formatted()) nhãn ID."
+                    break
+                } else if !standaloneMode && syncPlan.loadedBlockingCount == previousLoaded && syncPlan.needsReset == previousNeedsReset {
+                    let detail = diagnostics.lastError ?? "Extension chưa ghi tiến độ vào App Group (\(SharedContainer.appGroupID)). Hãy tắt rồi bật lại Chặn Cuộc Gọi trong Cài đặt iPhone."
+                    statusBannerText = "Dừng nạp ở \(syncProgressLabel): \(detail)"
+                    if !silentIfDisabled {
+                        showToast("Không có tiến triển mới — kiểm tra quyền CallKit trong Cài đặt.")
+                    }
                     break
                 } else {
                     statusBannerText = "Đang nạp CallKit: \(syncProgressLabel)..."
@@ -390,15 +452,15 @@ final class AppViewModel: ObservableObject {
                 switch error.code {
                 case .extensionDisabled:
                     extensionStatus = .disabled
-                    statusBannerText = "Extension đang tắt. Bấm 'Mở Cài đặt' → bật Chặn Cuộc Gọi."
+                    statusBannerText = "Extension đang tắt. Bấm 'Mở Cài đặt' → bật Chặn Cuộc Gọi Pro."
                     if !silentIfDisabled {
-                        showToast("Hãy bật Chặn Cuộc Gọi trong Cài đặt iPhone.")
+                        showToast("Hãy bật Chặn Cuộc Gọi Pro trong Cài đặt iPhone.")
                     }
                 case .noExtensionFound:
                     extensionStatus = .unknown
                     statusBannerText = "Không tìm thấy Extension (\(SharedContainer.callDirectoryExtensionBundleID))."
                 default:
-                    statusBannerText = "Lỗi CallKit: \(error.localizedDescription)"
+                    statusBannerText = "Lỗi CallKit (\(error.code.rawValue)): \(error.localizedDescription)"
                 }
                 break
             } catch {

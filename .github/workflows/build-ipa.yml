@@ -95,16 +95,30 @@ jobs:
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY=""
 
-      - name: Package unsigned IPA
+      - name: Embed App Group entitlements & package IPA
         run: |
           set -euo pipefail
           APP_PATH="build/DerivedData/Build/Products/Release-iphoneos/CallBlocker.app"
           test -d "${APP_PATH}"
           test -d "${APP_PATH}/PlugIns/CallBlockerExtension.appex"
-          test -d "${APP_PATH}/PlugIns/CallBlockerSMSFilter.appex"
 
+          rm -rf build/Payload
           mkdir -p build/Payload
           cp -R "${APP_PATH}" build/Payload/
+          PAYLOAD_APP="build/Payload/CallBlocker.app"
+
+          codesign --force --sign - \
+            --entitlements Extension/CallBlockerExtension.entitlements \
+            "${PAYLOAD_APP}/PlugIns/CallBlockerExtension.appex"
+
+          codesign --force --sign - \
+            --entitlements App/CallBlocker.entitlements \
+            "${PAYLOAD_APP}"
+
+          for target in "${PAYLOAD_APP}" "${PAYLOAD_APP}/PlugIns/CallBlockerExtension.appex"; do
+            codesign -d --entitlements :- "${target}" 2>/dev/null | grep -q "group.com.callblocker.app"
+          done
+
           /usr/bin/ditto -c -k --sequesterRsrc --keepParent \
             build/Payload build/CallBlocker-IPA-unsigned.ipa
           ls -lh build/CallBlocker-IPA-unsigned.ipa

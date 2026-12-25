@@ -227,7 +227,8 @@ struct SMSAndSettingsView: View {
 
     private var diagnosticsSection: some View {
         Section("Chẩn đoán hiệu năng CallKit") {
-            LabeledContent("App Group", value: SharedContainer.isAppGroupAvailable ? "Hoạt động" : "Chưa cấp quyền")
+            LabeledContent("Chế độ đồng bộ", value: SharedContainer.isAppGroupAvailable ? "App Group (\(SharedContainer.appGroupID))" : "ESign Lite (Độc lập)")
+            LabeledContent("Extension ID", value: SharedContainer.callDirectoryExtensionBundleID)
             LabeledContent("Số đang chặn", value: viewModel.diagnostics.blockedCount.formatted())
             LabeledContent("Nhãn nhận diện", value: viewModel.diagnostics.identifiedCount.formatted())
             if viewModel.diagnostics.excludedContactsCount > 0 {

@@ -14,10 +14,15 @@ if [[ ! -d "$APP" ]]; then
 fi
 
 failed=0
-for bundle in \
-  "$APP" \
-  "$APP/PlugIns/CallBlockerExtension.appex" \
-  "$APP/PlugIns/CallBlockerSMSFilter.appex"; do
+bundles=(
+  "$APP"
+  "$APP/PlugIns/CallBlockerExtension.appex"
+)
+if [[ -d "$APP/PlugIns/CallBlockerSMSFilter.appex" ]]; then
+  bundles+=("$APP/PlugIns/CallBlockerSMSFilter.appex")
+fi
+
+for bundle in "${bundles[@]}"; do
   echo "===== $bundle ====="
   if ! codesign -d --entitlements :- "$bundle" 2>&1 | grep -Fq 'group.com.callblocker.app'; then
     echo "THIẾU App Group: group.com.callblocker.app" >&2

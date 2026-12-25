@@ -176,8 +176,13 @@ public enum IntervalEngine {
             let batchEnd = current + stepCount - 1
 
             while current <= batchEnd {
-                emit(current)
-                current += 1
+                let innerEnd = min(current + 4095, batchEnd)
+                autoreleasepool {
+                    while current <= innerEnd {
+                        emit(current)
+                        current += 1
+                    }
+                }
             }
 
             emitted += stepCount
@@ -196,6 +201,41 @@ public enum IntervalEngine {
             plan.isComplete = true
         }
         return emitted
+    }
+
+    public static let standaloneChunkSize: Int64 = 200_000
+
+    /// Kế hoạch lá chắn mặc định tích hợp sẵn (059 toàn bộ + 028 Spam + 11 số VoIP + Spam/Wangiri, bảo vệ 22 tổng đài xác minh).
+    /// Dùng chung cho chế độ ESign Lite (không cần App Group) và unit tests.
+    public static func buildStandaloneDefaultPlan() -> CallKitChunkPlan {
+        var rawRanges: [NumberRange] = []
+        rawRanges.append(contentsOf: SharedContainer.prefix059Range())
+        rawRanges.append(contentsOf: SharedContainer.prefix028SpamRanges())
+        rawRanges.append(contentsOf: SharedContainer.elevenDigitVoIPRanges())
+
+        for rule in SharedContainer.vietnamSpamPackRules() where rule.action == .block {
+            rawRanges.append(NumberRange(start: rule.number, end: rule.number))
+        }
+        for rule in SharedContainer.internationalWangiriPackRules() where rule.action == .block {
+            rawRanges.append(NumberRange(start: rule.number, end: rule.number))
+        }
+
+        let merged = merge(rawRanges)
+        let verifiedSet = Set(SharedContainer.verifiedVietnamHotlines().map(\.number))
+        let cleaned = subtract(verifiedSet, from: merged)
+        let total = cleaned.ranges.reduce(Int64(0)) { $0 + $1.count }
+
+        return CallKitChunkPlan(
+            ranges: cleaned.ranges,
+            chunkSize: standaloneChunkSize,
+            needsReset: false,
+            nextRangeIndex: 0,
+            nextNumber: cleaned.ranges.first?.start ?? 0,
+            loadedBlockingCount: 0,
+            totalBlockingCount: total,
+            identificationLoaded: false,
+            isComplete: cleaned.ranges.isEmpty
+        )
     }
 }
 

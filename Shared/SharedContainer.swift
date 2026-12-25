@@ -5,26 +5,138 @@ public enum SharedContainer {
     public static let maxBatchRange = 20_000
     public static let requiredAppGroupID = "group.com.callblocker.app"
 
-    public static var appGroupID: String {
-        // Keep this value independent from the extension's Bundle.main. Both the app
-        // and CallDirectory extension must resolve exactly the same App Group.
-        requiredAppGroupID
+    public struct AppGroupResolution: Sendable, Equatable {
+        public let groupID: String
+        public let containerURL: URL?
+        public let checkedCandidates: [String]
     }
 
-    public static var callDirectoryExtensionBundleID: String {
-        // This is the product bundle identifier declared in project.yml, not a value
-        // derived from whichever bundle happens to call this method.
-        "com.callblocker.app.CallBlockerExtension"
+    public static let appGroupResolution: AppGroupResolution = resolveAppGroup()
+
+    public static var appGroupID: String {
+        appGroupResolution.groupID
     }
+
+    public static let callDirectoryExtensionBundleID: String = resolveCallDirectoryExtensionBundleID()
 
     public static var containerURL: URL? {
-        FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: requiredAppGroupID)
+        appGroupResolution.containerURL
     }
 
     public static var isAppGroupAvailable: Bool {
         guard let url = containerURL else { return false }
         return FileManager.default.fileExists(atPath: url.path)
             || (try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)) != nil
+    }
+
+    /// Trích xuất App Group và Team Prefix từ `embedded.mobileprovision` (hỗ trợ AltStore/SideStore/Sideloadly/ESign).
+    public static func extractAppGroups(fromMobileProvisionData data: Data) -> (groups: [String], teamPrefixes: [String]) {
+        guard let startTag = "<plist".data(using: .ascii),
+              let endTag = "</plist>".data(using: .ascii),
+              let startRange = data.range(of: startTag),
+              let endRange = data.range(of: endTag, in: startRange.lowerBound..<data.endIndex) else {
+            return ([], [])
+        }
+        let plistData = data.subdata(in: startRange.lowerBound..<endRange.upperBound)
+        guard let rawPlist = try? PropertyListSerialization.propertyList(from: plistData, options: [], format: nil),
+              let dict = rawPlist as? [String: Any] else {
+            return ([], [])
+        }
+        let entitlements = dict["Entitlements"] as? [String: Any]
+        let groups = (entitlements?["com.apple.security.application-groups"] as? [String]) ?? []
+        let prefixes = (dict["ApplicationIdentifierPrefix"] as? [String]) ?? []
+        return (groups, prefixes)
+    }
+
+    private static func resolveAppGroup() -> AppGroupResolution {
+        let mainBundle = Bundle.main
+        let isExtension = mainBundle.bundleURL.pathExtension == "appex"
+        let containingAppURL: URL? = isExtension
+            ? mainBundle.bundleURL.deletingLastPathComponent().deletingLastPathComponent()
+            : nil
+        let containingAppBundle = containingAppURL.flatMap { Bundle(url: $0) }
+
+        let hostBundleID: String = {
+            if let hostID = containingAppBundle?.bundleIdentifier, !hostID.isEmpty {
+                return hostID
+            }
+            let current = mainBundle.bundleIdentifier ?? "com.callblocker.app"
+            if isExtension, let dotIdx = current.lastIndex(of: ".") {
+                return String(current[..<dotIdx])
+            }
+            return current
+        }()
+
+        var candidates: [String] = []
+        var seen = Set<String>()
+        func appendCandidate(_ raw: String?) {
+            guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !trimmed.isEmpty,
+                  seen.insert(trimmed).inserted else { return }
+            candidates.append(trimmed)
+        }
+
+        var teamPrefixes: [String] = []
+        var profileGroups: [String] = []
+        let profileURLs: [URL] = [
+            containingAppURL?.appendingPathComponent("embedded.mobileprovision"),
+            mainBundle.bundleURL.appendingPathComponent("embedded.mobileprovision")
+        ].compactMap { $0 }
+
+        for url in profileURLs {
+            if let data = try? Data(contentsOf: url) {
+                let extracted = extractAppGroups(fromMobileProvisionData: data)
+                profileGroups.append(contentsOf: extracted.groups)
+                teamPrefixes.append(contentsOf: extracted.teamPrefixes)
+            }
+        }
+        for group in profileGroups.sorted() { appendCandidate(group) }
+
+        for bundle in [containingAppBundle, mainBundle].compactMap({ $0 }) {
+            if let altGroups = bundle.object(forInfoDictionaryKey: "ALTAppGroups") as? [String] {
+                for group in altGroups.sorted() { appendCandidate(group) }
+            }
+        }
+
+        appendCandidate("group.\(hostBundleID)")
+        for bundle in [containingAppBundle, mainBundle].compactMap({ $0 }) {
+            appendCandidate(bundle.object(forInfoDictionaryKey: "AppGroupID") as? String)
+        }
+        appendCandidate(requiredAppGroupID)
+
+        for teamID in Set(teamPrefixes).sorted() where !teamID.isEmpty {
+            appendCandidate("\(requiredAppGroupID).\(teamID)")
+            appendCandidate("group.\(hostBundleID).\(teamID)")
+        }
+
+        for candidate in candidates {
+            if let url = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: candidate) {
+                return AppGroupResolution(groupID: candidate, containerURL: url, checkedCandidates: candidates)
+            }
+        }
+
+        return AppGroupResolution(groupID: candidates.first ?? requiredAppGroupID, containerURL: nil, checkedCandidates: candidates)
+    }
+
+    /// Tự động dò Bundle ID thực tế của CallDirectoryExtension trong PlugIns (không bị lỗi khi ESign/AltStore đổi Bundle ID).
+    private static func resolveCallDirectoryExtensionBundleID() -> String {
+        if let plugInsURL = Bundle.main.builtInPlugInsURL,
+           let items = try? FileManager.default.contentsOfDirectory(
+               at: plugInsURL,
+               includingPropertiesForKeys: nil,
+               options: [.skipsHiddenFiles]
+           ) {
+            for url in items where url.pathExtension == "appex" {
+                if let extBundle = Bundle(url: url),
+                   let nsExt = extBundle.object(forInfoDictionaryKey: "NSExtension") as? [String: Any],
+                   (nsExt["NSExtensionPointIdentifier"] as? String) == "com.apple.callkit.call-directory",
+                   let extID = extBundle.bundleIdentifier, !extID.isEmpty {
+                    return extID
+                }
+            }
+        }
+        let baseID = Bundle.main.bundleIdentifier ?? "com.callblocker.app"
+        return "\(baseID).CallBlockerExtension"
     }
 
     /// Fallback chỉ dành cho test/dev. App và extension không thể chia sẻ fallback này.
